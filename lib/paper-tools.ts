@@ -781,6 +781,14 @@ async function generateClipInner(
   const assetId = `asset_${clipId}`;
   const operationId = `op_${assetId}`;
   const clipPath = `clips/${clipId}.md`;
+  const existingClip = snapshot.files.find((file) => file.path === clipPath)?.content;
+  const existingMeta = existingClip ? parseJsonFrontmatter(existingClip).meta : {};
+  const versionState = mediaVersionState(existingMeta);
+  // Regenerating a clip keeps its place in the scene unless the caller
+  // explicitly reorders it.
+  const index =
+    input.index ??
+    (typeof existingMeta.index === "number" ? existingMeta.index : Date.now());
   const paths = [
     clipPath,
     `prompts/${assetId}.prompt.md`,
@@ -817,11 +825,14 @@ async function generateClipInner(
         generated_seconds: durationSeconds,
         id: clipId,
         in_timeline: true,
-        index: input.index ?? Date.now(),
+        index,
+        local_path: versionState.active?.local_path ?? null,
         scene: sceneId,
         status: "generating",
         to_keyframe: toKeyframeId,
         type: "clip",
+        url: versionState.active?.url ?? null,
+        versions: versionState.versions,
       },
       `# ${input.title}\n\n## Prompt\n\n${input.prompt}\n\n## Media\n\nGeneration in progress.\n`,
     ),
@@ -861,10 +872,16 @@ async function generateClipInner(
       });
   const localPath = await saveRemoteMedia(
     input.projectId,
-    `media/clips/${clipId}.v1`,
+    `media/clips/${clipId}.v${versionState.nextVersion}`,
     generation.url,
     ".mp4",
   );
+  const versionWriteState = mediaVersionWriteState(existingMeta, {
+    emptyStatus: "pending",
+    localPath,
+    successStatus: "active",
+    url: generation.url,
+  });
   await writeAsset(input.projectId, {
     assetId,
     derivedFrom: [fromKeyframeId, toKeyframeId, extendsClipId, ...referenceIds].filter(
@@ -891,17 +908,15 @@ async function generateClipInner(
         generated_seconds: durationSeconds,
         id: clipId,
         in_timeline: true,
-        index: input.index ?? Date.now(),
-        local_path: localPath,
+        index,
+        local_path: versionWriteState.active?.local_path ?? null,
         scene: sceneId,
         transition_from_previous: extendsClipId ? "continuous" : undefined,
-        status: generation.ok && generation.url ? "active" : "pending",
+        status: versionWriteState.status,
         to_keyframe: toKeyframeId,
         type: "clip",
-        url: generation.url ?? null,
-        versions: localPath || generation.url
-          ? [{ local_path: localPath, url: generation.url ?? null, version: 1 }]
-          : [],
+        url: versionWriteState.active?.url ?? null,
+        versions: versionWriteState.versions,
       },
       `# ${input.title}\n\n## Prompt\n\n${input.prompt}\n\n## Media\n\n${generation.url ?? "Pending or failed generation; inspect operation file."}\n`,
     ),
